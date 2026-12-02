@@ -23,11 +23,13 @@ export const operations = [
 ] as const;
 /** @internal A validated replace_mode value. */
 export type Operation = (typeof operations)[number];
-type Mode = { id: string; operation: Operation; body: string };
+type ModeData = Readonly<Partial<Record<string, string>>>;
+type Mode = { id: string; operation: Operation; body: string; data?: ModeData };
 /** Selected mode, not the in-flight request's mode; detached snapshots never expose instructions. */
 export type ModeSnapshot = Readonly<
   { sessionId: string; id: string } & (
-    { ready: true; reason?: never } | { ready: false; reason: string }
+    | { ready: true; reason?: never; data?: ModeData }
+    | { ready: false; reason: string }
   )
 >;
 /** Synchronous, read-only pi-modal:query request; only the matching active session responds. */
@@ -93,11 +95,30 @@ export async function discoverModes(agentDir = getAgentDir()) {
           `Expected YAML object with replace_mode: ${operations.join(" | ")}`,
         );
       }
-      modes.set(id, {
+      const mode: Mode = {
         id,
         operation: frontmatter.replace_mode as Operation,
         body,
-      });
+      };
+      if (Object.hasOwn(frontmatter, "data")) {
+        const { data } = frontmatter;
+        if (
+          data === null ||
+          typeof data !== "object" ||
+          Object.getPrototypeOf(data) !== Object.prototype
+        )
+          throw new Error("Expected data to be a YAML mapping");
+        const dictionary: Record<string, string> = Object.create(null);
+        for (const [key, value] of Object.entries(data)) {
+          if (typeof value !== "string")
+            throw new Error(
+              `Expected data value for ${JSON.stringify(key)} to be a string`,
+            );
+          dictionary[key] = value;
+        }
+        mode.data = Object.freeze(dictionary);
+      }
+      modes.set(id, mode);
     } catch (error) {
       errors.set(id, `Invalid mode ${path}: ${String(error)}`);
     }
@@ -382,7 +403,12 @@ export default function modal(pi: ExtensionAPI) {
     if (sessionId !== session.id || typeof respond !== "function") return;
     const snapshot: ModeSnapshot =
       "operation" in selection
-        ? { sessionId, id: selection.id, ready: true }
+        ? {
+            sessionId,
+            id: selection.id,
+            ready: true,
+            ...(selection.data === undefined ? {} : { data: selection.data }),
+          }
         : {
             sessionId,
             id: selection.id,

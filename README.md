@@ -19,9 +19,13 @@ Create a mode file at `~/.pi/agent/modes/review.md`:
 ```markdown
 ---
 replace_mode: ReplaceProject
+data:
+  example/style: brief
 ---
 Review changes for correctness. Do not modify files.
 ```
+
+The optional `data` mapping supplies metadata to other extensions, not instructions to Pi. See [Writing modes](#writing-modes) and [Querying the selected mode](#querying-the-selected-mode).
 
 Start with a mode already selected (include `-e /path/to/pi-modal` for one-off use):
 
@@ -39,7 +43,7 @@ The example replaces the loaded **project** instructions for subsequent agent re
 
 Put each mode in a direct `<name>.md` file under the Pi agent directory's `modes/` folder. The default is `~/.pi/agent/modes/`; Pi's `PI_CODING_AGENT_DIR` setting changes the agent directory. The filename stem is the name used with `--modal` and `/mode` and is case-sensitive. Internal spaces are allowed; surrounding whitespace is rejected, not trimmed. Subdirectories and non-Markdown files are ignored. Symlinks to regular files are supported; non-regular targets are reported as invalid without reading them.
 
-Each file needs YAML frontmatter with a `replace_mode` value, followed by the instructions in the Markdown body. Other frontmatter is ignored; the body may be empty. Pi normalizes BOMs and newlines and trims the body of a file with frontmatter. Available values are:
+Each file needs YAML frontmatter with a `replace_mode` value, followed by the instructions in the Markdown body, which may be empty. Pi normalizes BOMs and newlines and trims the body of a file with frontmatter. Available values are:
 
 | `replace_mode` | Effect |
 | --- | --- |
@@ -53,6 +57,10 @@ Each file needs YAML frontmatter with a `replace_mode` value, followed by the in
 **Global** means instruction files loaded from Pi's resolved agent directory. **Project** means every other loaded instruction file, including files in ancestor directories and the current directory. Grouping is by source directory, not filename; `AGENTS.md`, `CLAUDE.md`, and override files are treated alike.
 
 `auto.md` is ignored: `auto` always means no change and works even if the `modes/` directory does not exist. Invalid or unreadable mode files are reported individually and do not prevent other valid modes from being selected.
+
+Optional `data` must be a YAML mapping with string values. pi-modal uses the keys as parsed by Pi and does not interpret the pairs or add them to the prompt. Quote values that YAML would otherwise treat as non-strings (e.g. `"true"`, `"01"`, `"null"`), and quote keys like `"02"` to preserve their spelling. `data: {}` is valid; invalid `data` rejects only that mode definition. Other unknown frontmatter is ignored.
+
+The previously ignored `data` field is now public to querying extensions. If an old mode uses `data` that isn't a string mapping, the mode is now invalid. Rename private `data` to an unused field to keep it ignored, or convert it to a string mapping to expose it.
 
 ## Selecting and updating modes
 
@@ -89,7 +97,7 @@ Replacement happens once at the first targeted block. `ReplaceBoth` inserts the 
 
 ## Querying the selected mode
 
-Other extensions in the same session can emit `pi-modal:query` with a session ID and a callback. The callback receives a synchronous, frozen snapshot of the **selection**, not necessarily the mode used by an in-flight request. It contains no instruction text and cannot change the mode. No response means the mode should be treated as unavailable.
+Other extensions in the same session can emit `pi-modal:query` with a session ID and a callback. The callback receives a synchronous, frozen snapshot of the **selection**, not necessarily the mode used by an in-flight request. It contains no instruction text and cannot change the mode. Ready snapshots include a frozen `data` mapping if the mode declares one, including `data: {}`. The mapping has no prototype, so undeclared keys like `toString` return `undefined`. Use `Object.hasOwn(data, key)` rather than calling `hasOwnProperty` on the mapping. No response means the mode should be treated as unavailable.
 
 For example, save this as `selected-mode.ts`, load it alongside pi-modal (`pi -e /path/to/pi-modal -e ./selected-mode.ts`), then run `/selected-mode`:
 
@@ -98,7 +106,10 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type ModeSnapshot = Readonly<
   { sessionId: string; id: string } &
-  ({ ready: true; reason?: never } | { ready: false; reason: string })
+  (
+    | { ready: true; reason?: never; data?: Readonly<Partial<Record<string, string>>> }
+    | { ready: false; reason: string }
+  )
 >;
 type ModeQuery = {
   sessionId: string;
@@ -115,7 +126,11 @@ export default function (pi: ExtensionAPI) {
         respond: value => { snapshot = value; },
       };
       pi.events.emit("pi-modal:query", request);
-      const text = snapshot ? JSON.stringify(snapshot) : "Mode unavailable: no response";
+      let text = snapshot ? JSON.stringify(snapshot) : "Mode unavailable: no response";
+      if (snapshot?.ready) {
+        const style = snapshot.data?.["example/style"] ?? "default";
+        text += `\nStyle: ${style}`;
+      }
       if (ctx.hasUI) ctx.ui.notify(text, "info");
       else console.info(text);
     },
@@ -123,7 +138,7 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-A ready response looks like `{"sessionId":"...","id":"auto","ready":true}`. An unavailable response has `ready: false` and an actionable `reason`. Query again after a selection, branch change, or reload; snapshots do not update. There is no broadcast or cross-process transport. The package has no supported root type import, so consumers define the small wire types themselves.
+A ready response without `data` looks like `{"sessionId":"...","id":"auto","ready":true}`. The example uses `"default"` when `example/style` is absent, not when it is an empty string. An unavailable response has `ready: false` and an actionable `reason`, but no `data`. Query again after a selection, branch change, or reload; snapshots do not update. There is no broadcast or cross-process transport. The package has no supported root type import, so consumers define the small wire types themselves.
 
 ## Development
 

@@ -28,6 +28,50 @@ test("directory-read errors keep auto and use the documented directory diagnosti
   assert.deepEqual([...errors.keys()], [directory]);
   assert.match(errors.get(directory)!, /EACCES/);
 });
+test("discovery preserves parsed data pairs without changing the operation or body", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-modal-data-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const directory = join(dir, "modes");
+  await mkdir(directory);
+  const fixtures = [
+    [
+      "literal",
+      '{"": "", " Review/β ": "  On  ", "replace_mode": "custom", "__proto__": "literal"}',
+      [
+        ["", ""],
+        [" Review/β ", "  On  "],
+        ["replace_mode", "custom"],
+        ["__proto__", "literal"],
+      ],
+    ],
+    [
+      "yaml",
+      '{01: "true", "02": "01"}',
+      [
+        ["1", "true"],
+        ["02", "01"],
+      ],
+    ],
+    ["empty", "{}", []],
+  ] as const;
+  for (const [id, mapping] of fixtures)
+    await writeFile(
+      join(directory, `${id}.md`),
+      `---\nreplace_mode: Append\ndata: ${mapping}\n---\nMODE\n`,
+    );
+
+  const { modes, errors } = await discoverModes(dir);
+  assert.equal(errors.size, 0);
+  for (const [id, , pairs] of fixtures) {
+    const mode = modes.get(id)!;
+    assert.equal(mode.operation, "Append");
+    assert.equal(mode.body, "MODE");
+    assert.ok(mode.data);
+    assert.deepEqual(Object.entries(mode.data), pairs);
+    assert.equal(Object.isFrozen(mode.data), true);
+    assert.equal(Object.getPrototypeOf(mode.data), null);
+  }
+});
 test("discovery validates definitions, honors Pi agent dir, and never resolves input as a path", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-modal-modes-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -48,6 +92,21 @@ test("discovery validates definitions, honors Pi agent dir, and never resolves i
   ];
   for (const [i, source] of invalid.entries())
     await writeFile(join(dir, "modes", `bad${i}.md`), source);
+  const invalidData = [
+    ["null-data", "null", /Expected data to be a YAML mapping/],
+    ["scalar-data", "text", /Expected data to be a YAML mapping/],
+    ["sequence-data", "[]", /Expected data to be a YAML mapping/],
+    [
+      "nonstring-data",
+      "{valid: text, invalid: false}",
+      /Expected data value for "invalid" to be a string/,
+    ],
+  ] as const;
+  for (const [id, data] of invalidData)
+    await writeFile(
+      join(dir, "modes", `${id}.md`),
+      `---\nreplace_mode: None\ndata: ${data}\n---\n`,
+    );
   await writeFile(join(dir, "modes", ".md"), definition("None"));
   await writeFile(join(dir, "modes", "bad\\name.md"), definition("None"));
   await writeFile(join(dir, "modes", "auto.md"), "---\nmalformed: [\n---");
@@ -105,9 +164,24 @@ test("discovery validates definitions, honors Pi agent dir, and never resolves i
       body: "MODE",
     });
   assert.equal(modes.get("empty")?.body, "");
-  assert.equal(modes.get("spaced")?.body, "BODY");
+  assert.deepEqual(modes.get("spaced"), {
+    id: "spaced",
+    operation: "Append",
+    body: "BODY",
+  });
+  assert.deepEqual(modes.get("auto"), {
+    id: "auto",
+    operation: "None",
+    body: "",
+  });
   for (let i = 0; i < invalid.length; i++)
     assert.match(errors.get(`bad${i}`)!, /Invalid mode/);
+  for (const [id, , message] of invalidData) {
+    const error = errors.get(id)!;
+    const path = join(dir, "modes", `${id}.md`);
+    assert.ok(error.startsWith(`Invalid mode ${path}:`), error);
+    assert.match(error, message);
+  }
   assert.match(errors.get("broken")!, /ENOENT/);
   assert.match(errors.get("nonregular")!, /regular file/);
   assert.equal(
@@ -121,7 +195,10 @@ test("discovery validates definitions, honors Pi agent dir, and never resolves i
   );
   const example = readme.match(/```markdown\n([\s\S]*?)\n```/)![1];
   assert.deepEqual(parseFrontmatter(example), {
-    frontmatter: { replace_mode: "ReplaceProject" },
+    frontmatter: {
+      replace_mode: "ReplaceProject",
+      data: { "example/style": "brief" },
+    },
     body: "Review changes for correctness. Do not modify files.",
   });
   assert.match(errors.get("")!, /nonempty filename stem/);
